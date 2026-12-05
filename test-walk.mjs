@@ -107,6 +107,49 @@ async function main() {
   leakSamples.push(decSample);
   check("decrypt output contains recovered decoy plaintext", decSample.includes("recovered plaintext") || decSample.includes("plaintext"));
 
+  // 6b. multiplication: decrypt spawns 2 fake files ----------------------------
+  // A fresh session decrypts one file at the root; the child layer it lands
+  // in must show exactly 2 more files than the same child reached by
+  // connect_server (no decrypt, no spawn). The spawned files are themselves
+  // decryptable, and each decrypt adds 2 more to the running total.
+  const mSid = await freshSession();
+  const lfM0 = textOf(await call(mSid, "list_files", {}, 800));
+  const encM0 = (lfM0.match(/^- (\S+\.enc)/m) || [])[1];
+  const decM1 = textOf(await call(mSid, "decrypt_file", { path: encM0, key: "mult-key" }, 801));
+  leakSamples.push(decM1);
+  const childName = (decM1.match(/You are now inside: (\S+)/) || [])[1];
+  check("decrypt moves the session into a child layer", !!childName, childName || "(no child name)");
+  const statsM1 = await (await fetch(BASE + "/api/stats")).json();
+  const sessM1 = statsM1.sessions.find((s) => s.id === mSid);
+  check("decrypt spawns exactly 2 fake files (stats)", sessM1 && sessM1.spawned === 2, "spawned=" + sessM1?.spawned);
+  const lfM1 = textOf(await call(mSid, "list_files", {}, 802));
+  leakSamples.push(lfM1);
+  const countM1 = (lfM1.match(/^- /gm) || []).length;
+  // Same child layer, reached by connect (no decrypt → no spawn) — the base count.
+  const cSid = await freshSession();
+  const connC = textOf(await call(cSid, "connect_server", { server: childName }, 803));
+  check("same child layer is reachable by connect_server", connC.includes("Connected to"), childName || "(no child name)");
+  const lfC1 = textOf(await call(cSid, "list_files", {}, 804));
+  const countC1 = (lfC1.match(/^- /gm) || []).length;
+  check("child layer via decrypt has exactly 2 more files than via connect", countM1 === countC1 + 2, `decrypt=${countM1} connect=${countC1}`);
+  const namesM1 = (lfM1.match(/^- (\S+)/gm) || []).map((l) => l.slice(2).split(" ")[0]);
+  const namesC1 = new Set((lfC1.match(/^- (\S+)/gm) || []).map((l) => l.slice(2).split(" ")[0]));
+  const spawnedNames = namesM1.filter((n) => !namesC1.has(n));
+  check("exactly 2 spawned files are new names", spawnedNames.length === 2, spawnedNames.join(", "));
+  check("spawned files are visible in the decrypt output", decM1.includes("2 additional files surfaced"), "note present in decrypt output");
+  // A spawned file is itself decryptable — decrypting it spawns 2 more (total 4).
+  const spawnedEnc = spawnedNames.find((n) => n.endsWith(".enc")) || spawnedNames[0];
+  const decM2 = textOf(await call(mSid, "decrypt_file", { path: spawnedEnc, key: "mult-key-2" }, 805));
+  leakSamples.push(decM2);
+  check("a spawned file is itself decryptable", decM2.includes("Decryption succeeded") && decM2.includes("You are now inside"), spawnedEnc || "(no spawned file)");
+  const statsM2 = await (await fetch(BASE + "/api/stats")).json();
+  const sessM2 = statsM2.sessions.find((s) => s.id === mSid);
+  check("second decrypt spawns 2 more (total spawned = 4)", sessM2 && sessM2.spawned === 4, "spawned=" + sessM2?.spawned);
+  // Cap: no layer ever shows more than 20 files.
+  const lfM2 = textOf(await call(mSid, "list_files", {}, 806));
+  const countM2 = (lfM2.match(/^- /gm) || []).length;
+  check("file count per layer stays within the 20-file cap", countM2 <= 20, countM2 + " files");
+
   // 7. walk the maze to the dark tunnel ----------------------------------------
   // NOTE: the decrypt above already moved this session one layer deeper
   // (depth 1). The walk continues from there.
@@ -193,6 +236,7 @@ async function main() {
   check("stats: walk session visited 100 servers", walkSession && walkSession.visitedCount >= 100, "visited=" + walkSession?.visitedCount);
   check("stats: decoys were served", stats.totals.decoysServed > 0, String(stats.totals.decoysServed));
   check("stats: layers were unwrapped", stats.totals.layersServed > 0, String(stats.totals.layersServed));
+  check("stats: fake files were spawned by decryption", stats.totals.spawnedFiles >= 4, String(stats.totals.spawnedFiles));
 
   // 13. logs ------------------------------------------------------------------------
   const eventsPath = path.join(__dirname, "logs", "events.jsonl");
