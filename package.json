@@ -1,0 +1,1 @@
+{"description":"الفار والمصيدة (The Mouse and the Trap) — defensive MCP honeypot: a maze of fake nested MCP servers ending in a dark tunnel. All content is generated; no real code, keys, or data.","license":"UNLICENSED","main":"server.js","name":"mouse-and-trap","private":true,"scripts":{"start":"node server.js","test":"node test-walk.mjs"},"version":"0.1.0"}
